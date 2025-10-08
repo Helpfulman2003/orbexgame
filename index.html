@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Orbex Game</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background: #1a1a2e;
+            font-family: Arial, sans-serif;
+        }
+        #gameCanvas {
+            border: 3px solid #4a90e2;
+            box-shadow: 0 0 20px rgba(74, 144, 226, 0.5);
+            max-width: 100%;
+            height: auto;
+            image-rendering: pixelated;
+        }
+        .game-container {
+            text-align: center;
+        }
+        .controls {
+            color: white;
+            margin-top: 20px;
+            font-size: 14px;
+        }
+        #loadingScreen {
+            color: white;
+            font-size: 20px;
+            margin-bottom: 20px;
+        }
+    </style>
+</head>
+<body>
+    <div class="game-container">
+        <div id="loadingScreen">Đang tải game... 0%</div>
+        <canvas id="gameCanvas" width="432" height="768"></canvas>
+        <div class="controls">
+            🎮 Nhấn SPACE hoặc Click để bay
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const loadingScreen = document.getElementById('loadingScreen');
+
+        let gravity = 0.25;
+        let orbexMovement = 0;
+        let gameActive = true;
+        let score = 0;
+        let highScore = 0;
+        let floorXPos = 0;
+        let pipeList = [];
+        let scoreSoundCountdown = 100;
+        let soundEnabled = false;
+        let audioInitialized = false;
+
+        const images = {
+            bg: null,
+            floor: null,
+            orbex: null,
+            pipe: null,
+            gameOver: null
+        };
+
+        let flapSound = null;
+        let hitSound = null;
+        let scoreSound = null;
+
+        let orbexList = [];
+        let orbexIndex = 0;
+        let orbex = null;
+        let orbexRect = { x: 100, y: 384, width: 0, height: 0 };
+
+        let lastOrbexFlap = 0;
+        const orbexFlapInterval = 200;
+
+        let lastPipeSpawn = 0;
+        const pipeSpawnInterval = 1200;
+        const pipeHeight = [200, 300, 400];
+
+        let loadedAssets = 0;
+        const totalAssets = 10; 
+
+        function updateLoadingScreen() {
+            const percent = Math.floor((loadedAssets / totalAssets) * 100);
+            loadingScreen.textContent = `Đang tải game... ${percent}%`;
+            if (loadedAssets >= totalAssets) {
+                loadingScreen.style.display = 'none';
+                canvas.style.display = 'block';
+                gameLoop();
+            }
+        }
+
+        function loadImage(key, src) {
+            return new Promise((resolve) => {
+                const img = new Image();
+                img.onload = () => {
+                    images[key] = img;
+                    loadedAssets++;
+                    updateLoadingScreen();
+                    resolve(img);
+                };
+                img.onerror = () => {
+                    console.warn(`⚠️ Không tải được ${src}`);
+                    loadedAssets++;
+                    updateLoadingScreen();
+                    resolve(null);
+                };
+                img.src = src;
+            });
+        }
+
+        function loadSound(src) {
+            return new Promise((resolve) => {
+                loadedAssets++;
+                updateLoadingScreen();
+                resolve(src);
+            });
+        }
+
+        function initAudio() {
+            if (audioInitialized) return;
+            
+            try {
+                flapSound = new Audio('sound/sfx_wing.wav');
+                hitSound = new Audio('sound/sfx_hit.wav');
+                scoreSound = new Audio('sound/sfx_point.wav');
+                
+                soundEnabled = true;
+                audioInitialized = true;
+                console.log('✅ Audio initialized successfully');
+            } catch(e) {
+                console.log('⚠️ Audio init failed:', e);
+                soundEnabled = false;
+                audioInitialized = true;
+            }
+        }
+
+        function playSound(sound) {
+            if (soundEnabled && sound) {
+                sound.currentTime = 0;
+                sound.play().catch(e => {});
+            }
+        }
+        function drawFloor() {
+            if (images.floor) {
+                const floorWidth = images.floor.width * 2;
+                const floorHeight = images.floor.height * 2;
+                ctx.drawImage(images.floor, floorXPos, 650, floorWidth, floorHeight);
+                ctx.drawImage(images.floor, floorXPos + 432, 650, floorWidth, floorHeight);
+            }
+        }
+        function createPipe() {
+            const randomPipePos = pipeHeight[Math.floor(Math.random() * pipeHeight.length)];
+            const pipeWidth = images.pipe ? images.pipe.width * 2 : 104;
+            const pipeHeightSize = images.pipe ? images.pipe.height * 2 : 640;
+            
+            return [
+                {
+                    x: 500 - pipeWidth / 2,
+                    y: randomPipePos,
+                    width: pipeWidth,
+                    height: pipeHeightSize,
+                    bottom: randomPipePos + pipeHeightSize,
+                    isBottom: true
+                },
+                {
+                    x: 500 - pipeWidth / 2,
+                    y: randomPipePos - 750,
+                    width: pipeWidth,
+                    height: pipeHeightSize,
+                    bottom: randomPipePos - 750 + pipeHeightSize,
+                    isBottom: false
+                }
+            ];
+        }
+
+        function movePipe(pipes) {
+            pipes.forEach(pipe => {
+                pipe.x -= 5;
+            });
+            return pipes;
+        }
+
+        function drawPipe(pipes) {
+            if (!images.pipe) return;
+            
+            pipes.forEach(pipe => {
+                if (pipe.bottom >= 600) {
+                    ctx.drawImage(images.pipe, pipe.x, pipe.y, pipe.width, pipe.height);
+                } else {
+                    ctx.save();
+                    ctx.translate(pipe.x + pipe.width / 2, pipe.y + pipe.height / 2);
+                    ctx.scale(1, -1);
+                    ctx.drawImage(images.pipe, -pipe.width / 2, -pipe.height / 2, pipe.width, pipe.height);
+                    ctx.restore();
+                }
+            });
+        }
+
+        function checkCollision(pipes) {
+            for (let pipe of pipes) {
+                if (orbexRect.x < pipe.x + pipe.width &&
+                    orbexRect.x + orbexRect.width > pipe.x &&
+                    orbexRect.y < pipe.y + pipe.height &&
+                    orbexRect.y + orbexRect.height > pipe.y) {
+                    playSound(hitSound);
+                    return false;
+                }
+            }
+            
+            if (orbexRect.y <= -75 || orbexRect.y + orbexRect.height >= 650) {
+                return false;
+            }
+            
+            return true;
+        }
+
+        function rotateOrbex(orbexImg) {
+            if (!orbexImg || !orbexImg.width) return orbexImg;
+            
+            const angle = -orbexMovement * 3;
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            
+            canvas.width = orbexImg.width;
+            canvas.height = orbexImg.height;
+            
+            ctx.save();
+            ctx.translate(canvas.width / 2, canvas.height / 2);
+            ctx.rotate(angle * Math.PI / 180);
+            ctx.drawImage(orbexImg, -orbexImg.width / 2, -orbexImg.height / 2);
+            ctx.restore();
+            
+            return canvas;
+        }
+
+        function orbexAnimation() {
+            const newOrbex = orbexList[orbexIndex];
+            if (newOrbex && newOrbex.width && newOrbex.height) {
+                orbexRect.width = newOrbex.width;
+                orbexRect.height = newOrbex.height;
+            }
+            return newOrbex;
+        }
+
+        function scoreDisplay(gameState) {
+            ctx.fillStyle = 'white';
+            ctx.strokeStyle = 'black';
+            ctx.lineWidth = 3;
+            ctx.font = '35px Arial';
+            ctx.textAlign = 'center';
+            
+            if (gameState === 'main game') {
+                const scoreText = Math.floor(score).toString();
+                ctx.strokeText(scoreText, 216, 100);
+                ctx.fillText(scoreText, 216, 100);
+            }
+            
+            if (gameState === 'game_over') {
+                const scoreText = `Score: ${Math.floor(score)}`;
+                ctx.strokeText(scoreText, 216, 100);
+                ctx.fillText(scoreText, 216, 100);
+                
+                const highScoreText = `High Score: ${Math.floor(highScore)}`;
+                ctx.strokeText(highScoreText, 216, 630);
+                ctx.fillText(highScoreText, 216, 630);
+            }
+        }
+
+        function updateScore(currentScore, currentHighScore) {
+            if (currentScore > currentHighScore) {
+                return currentScore;
+            }
+            return currentHighScore;
+        }
+
+        function resetGame() {
+            gameActive = true;
+            pipeList = [];
+            orbexRect.x = 100;
+            orbexRect.y = 384;
+            orbexMovement = 0;
+            score = 0;
+        }
+
+        function gameLoop(timestamp) {
+            if (!lastOrbexFlap) lastOrbexFlap = timestamp;
+            if (!lastPipeSpawn) lastPipeSpawn = timestamp;
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            if (images.bg) {
+                ctx.drawImage(images.bg, 0, 0, 432, 768);
+            }
+            
+            if (gameActive) {
+                orbexMovement += gravity;
+                if (orbex) {
+                    const rotatedOrbex = rotateOrbex(orbex);
+                    orbexRect.y += orbexMovement;
+                    ctx.drawImage(rotatedOrbex, orbexRect.x, orbexRect.y);
+                }
+                gameActive = checkCollision(pipeList);
+                pipeList = movePipe(pipeList);
+                drawPipe(pipeList);
+                score += 0.01;
+                scoreDisplay('main game');
+                scoreSoundCountdown -= 1;
+                if (scoreSoundCountdown <= 0 && soundEnabled) {
+                    playSound(scoreSound);
+                    scoreSoundCountdown = 100;
+                }
+                if (timestamp - lastPipeSpawn >= pipeSpawnInterval) {
+                    pipeList.push(...createPipe());
+                    lastPipeSpawn = timestamp;
+                }
+            } else {
+                drawPipe(pipeList);
+                if (orbex) {
+                    ctx.drawImage(orbex, orbexRect.x, orbexRect.y);
+                }
+                
+                if (images.gameOver) {
+                    const goWidth = images.gameOver.width * 2;
+                    const goHeight = images.gameOver.height * 2;
+                    ctx.drawImage(images.gameOver, 216 - goWidth / 2, 384 - goHeight / 2, goWidth, goHeight);
+                }
+                highScore = updateScore(score, highScore);
+                scoreDisplay('game_over');
+            }
+            
+            if (timestamp - lastOrbexFlap >= orbexFlapInterval) {
+                orbexIndex = (orbexIndex + 1) % orbexList.length;
+                orbex = orbexAnimation();
+                lastOrbexFlap = timestamp;
+            }
+            
+            floorXPos -= 1;
+            drawFloor();
+            if (floorXPos <= -432) {
+                floorXPos = 0;
+            }
+            
+            requestAnimationFrame(gameLoop);
+        }
+        document.addEventListener('keydown', (e) => {
+            if (!audioInitialized) {
+                initAudio();
+            }
+            
+            if (e.key === ' ') {
+                e.preventDefault();
+                if (gameActive) {
+                    orbexMovement = 0;
+                    orbexMovement = -8;
+                    playSound(flapSound);
+                } else {
+                    resetGame();
+                }
+            }
+        });
+
+        canvas.addEventListener('mousedown', () => {
+            if (!audioInitialized) {
+                initAudio();
+            }
+            
+            if (gameActive) {
+                orbexMovement = 0;
+                orbexMovement = -8;
+                playSound(flapSound);
+            } else {
+                resetGame();
+            }
+        });
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            if (!audioInitialized) {
+                initAudio();
+            }
+            
+            if (gameActive) {
+                orbexMovement = 0;
+                orbexMovement = -8;
+                playSound(flapSound);
+            } else {
+                resetGame();
+            }
+        });
+
+        async function loadAllAssets() {
+            await Promise.all([
+                loadImage('bg', 'assets/background-night.png'),
+                loadImage('floor', 'assets/floor.png'),
+                loadImage('orbex', 'assets/orbex.png'),
+                loadImage('pipe', 'assets/pipe-green.png'),
+                loadImage('gameOver', 'assets/message.png'),
+                loadSound('sound/sfx_wing.wav'),
+                loadSound('sound/sfx_hit.wav'),
+                loadSound('sound/sfx_point.wav'),
+                loadSound('sound/sfx_die.wav'),
+                loadSound('sound/sfx_swooshing.wav')
+            ]);
+            
+            if (images.orbex) {
+                orbexList = [images.orbex, images.orbex, images.orbex];
+                orbex = orbexList[0];
+                orbexRect.width = images.orbex.width;
+                orbexRect.height = images.orbex.height;
+            }
+        }
+        
+        loadAllAssets();
+    </script>
+</body>
+</html>
